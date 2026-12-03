@@ -21,7 +21,7 @@ object SystemUsage {
 
     private data class Interval(val pkg: String, val start: Long, val end: Long)
 
-    private const val CACHE_MS = 5_000L
+    private const val CACHE_MS = 1_000L
 
     // Artımlı okuma durumu: her yenilemede yalnızca son okumadan bu yana gelen olaylar okunur.
     // (Önceden her seferinde günün tüm kayıtları baştan okunuyordu; akşam saatlerinde bu
@@ -34,6 +34,17 @@ object SystemUsage {
 
     private var cacheAt = 0L
     private var cache: List<Interval> = emptyList()
+
+    /**
+     * Android kullanım olaylarını kayda bir işleyici (handler) üzerinden, birkaç ms–saniye
+     * gecikmeyle yazar; olayın zaman damgası ise gerçek andır. Eskiden her okuma tam bir önceki
+     * okumanın bittiği andan başladığı için geç yazılan olay (ör. YouTube'un öne geldiği an)
+     * sonsuza dek kaçırılıyordu: o uygulamada geçen süre hiç sayılmıyor, kilit geç geliyor ya da
+     * hiç gelmiyordu. Artık her okuma geriye doğru [OVERLAP_MS] kadar örtüşür; aynı olay iki kez
+     * işlenmesin diye örtüşme penceresindeki olaylar hatırlanır.
+     */
+    private const val OVERLAP_MS = 60_000L
+    private val seen = HashMap<String, Long>()
 
     /** Önbelleği temizler (örn. mola saatleri değişince). */
     @Synchronized
@@ -62,12 +73,14 @@ object SystemUsage {
         if (stateDate != today) {
             stateDate = today
             lastEnd = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            resumed.clear(); openSince.clear(); closed.clear()
+            resumed.clear(); openSince.clear(); closed.clear(); seen.clear()
         }
         val usm = context.getSystemService(UsageStatsManager::class.java)
         val now = System.currentTimeMillis()
         if (now > lastEnd) {
-            val events = usm.queryEvents(lastEnd, now)
+            val dayStart = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val from = maxOf(dayStart, lastEnd - OVERLAP_MS)
+            val events = usm.queryEvents(from, now)
             val event = UsageEvents.Event()
 
             fun close(pkg: String, at: Long) {
@@ -80,6 +93,8 @@ object SystemUsage {
                 val pkg = event.packageName ?: continue
                 val cls = event.className ?: ""
                 val t = event.timeStamp
+                val key = "$t|${event.eventType}|$pkg|$cls"
+                if (seen.put(key, t) != null) continue // örtüşmede zaten işlendi
                 when (event.eventType) {
                     UsageEvents.Event.ACTIVITY_RESUMED -> {
                         resumed.getOrPut(pkg) { HashSet() }.add(cls)
@@ -98,6 +113,8 @@ object SystemUsage {
                 }
             }
             lastEnd = now
+            val oldest = now - 2 * OVERLAP_MS
+            seen.values.removeIf { it < oldest }
         }
         true
     } catch (e: Exception) {
@@ -161,7 +178,9 @@ object SystemUsage {
     fun limitedSecondsToday(context: Context, excluded: Set<String>): Long? {
         if (!ActivityStore.hasUsageAccess(context)) return null
         val list = intervals(context) ?: return null
-        val counted = list.filter { it.pkg !in excluded && !LinkedApps.isLinked(it.pkg) }
+        val counted = list.filter {
+            it.pkg !in excluded && !LinkedApps.isLinked(it.pkg) && isLaunchable(context, it.pkg)
+        }
         return unionMillis(counted, breakRangesToday(context)) / 1000
     }
 
@@ -179,6 +198,22 @@ object SystemUsage {
             listOf(day0..day0 + end * min, day0 + start * min..dayEnd)
         }
     }
+
+    private val launchableCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * Paketin ana ekranda / uygulama çekmecesinde ikonu var mı? İkonu olmayan paketler (HyperOS
+     * fotoğraf düzenleyicisi com.miui.mediaeditor, Android 15 fotoğraf seçicisi, paylaşım
+     * menüleri...) kendi başına açılamaz; yalnızca o an kullanılan uygulamanın bir parçasıdır.
+     */
+    fun isLaunchable(context: Context, pkg: String): Boolean =
+        launchableCache.getOrPut(pkg) {
+            try {
+                context.packageManager.getLaunchIntentForPackage(pkg) != null
+            } catch (e: Exception) {
+                true
+            }
+        }
 
     @Suppress("DEPRECATION")
     fun launcherPackages(context: Context): Set<String> = try {

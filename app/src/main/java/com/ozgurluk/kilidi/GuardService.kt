@@ -100,6 +100,8 @@ class GuardService : Service() {
         if (top == null || top == packageName) return
         if (LinkedApps.isLinked(top)) return
         val launchers = SystemUsage.launcherPackages(this)
+        // İkonu olmayan ekranlar (fotoğraf düzenleyici, paylaşım menüsü...) altta açık olanın parçası.
+        if (top !in launchers && !SystemUsage.isLaunchable(this, top)) return
         // Ana ekran da kilit sırasında yasaktır; diğer hariç tutulanlar (serbest liste, arama,
         // ayarlar, klavye...) serbesttir.
         if (top !in launchers && top in LockSettings.limitExcludedPackages(this)) return
@@ -128,14 +130,18 @@ class GuardService : Service() {
         val now = System.currentTimeMillis()
         val from = if (eventsReadUntil == 0L || now - eventsReadUntil > 6 * 3_600_000L) {
             now - 30 * 60_000L
-        } else eventsReadUntil
+        } else eventsReadUntil - 30_000L // geç yazılan olaylar kaçmasın (bkz. SystemUsage)
         try {
             val events = usm.queryEvents(from, now)
             val e = UsageEvents.Event()
+            val launchers = SystemUsage.launcherPackages(this)
             while (events.hasNextEvent()) {
                 events.getNextEvent(e)
                 when (e.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED -> topPkg = e.packageName
+                    UsageEvents.Event.ACTIVITY_RESUMED ->
+                        if (e.packageName == packageName || SystemUsage.isLaunchable(this, e.packageName) ||
+                            e.packageName in launchers
+                        ) topPkg = e.packageName
                     UsageEvents.Event.SCREEN_NON_INTERACTIVE,
                     UsageEvents.Event.KEYGUARD_SHOWN -> topPkg = null
                 }

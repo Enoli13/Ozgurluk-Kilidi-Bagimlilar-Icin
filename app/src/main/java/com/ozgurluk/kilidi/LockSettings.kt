@@ -370,8 +370,11 @@ object LockSettings {
         val now = android.os.SystemClock.elapsedRealtime()
         val fresh = usageCacheDate == today && now - usageCacheAt < USAGE_CACHE_MS
         if (!fresh) refreshUsageAsync(context.applicationContext)
-        val value = if (usageCacheDate == today) usageCache else fallbackUsageSeconds(context, today)
-        return maxOf(latched, value)
+        // Erişilebilirlik servisinin kendi ölçümü güvenlik ağıdır: sistem kayıtları bir uygulamayı
+        // kaçırırsa (HyperOS'ta olabiliyor) kilit yine de zamanında gelir.
+        val own = fallbackUsageSeconds(context, today)
+        val value = if (usageCacheDate == today) usageCache else own
+        return maxOf(latched, value, own)
     }
 
     private fun refreshUsageAsync(app: Context) {
@@ -393,7 +396,7 @@ object LockSettings {
     }
 
     // Servis bu değeri 2 saniyede bir sorar; sistem kayıtları arka planda birkaç saniyede bir okunur.
-    private const val USAGE_CACHE_MS = 4_000L
+    private const val USAGE_CACHE_MS = 1_500L
     private val usageWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile private var usageRefreshing = false
     @Volatile private var usageCache = 0L
@@ -464,7 +467,7 @@ object LockSettings {
             putString(KEY_USAGE_DATE, today.toString())
             putLong(KEY_USAGE_SECONDS, total)
         }
-        if (total >= DAILY_LIMIT_SECONDS && !ActivityStore.hasUsageAccess(context)) {
+        if (total >= DAILY_LIMIT_SECONDS) {
             markLimitReachedToday(context)
         }
     }

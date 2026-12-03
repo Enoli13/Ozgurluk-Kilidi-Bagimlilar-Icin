@@ -81,6 +81,10 @@ class AppBlockerService : AccessibilityService() {
             lastBeat = SystemClock.elapsedRealtime()
             try {
                 AddictGuard.expireIfDone(this@AppBlockerService)
+                // Mola sırasında da sayaç sıcak kalsın; mola bitince karar eski değerle verilmesin.
+                if (LockSettings.isAddictModeOn(this@AppBlockerService)) {
+                    LockSettings.usageSecondsToday(this@AppBlockerService)
+                }
                 measureUsage()
                 refreshWidgetIfDue()
                 updateFloating(force = true)
@@ -221,6 +225,7 @@ class AppBlockerService : AccessibilityService() {
             Intent(Intent.ACTION_PICK).setType("image/*"),
             Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),
             Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://media/external/images/media/1"), "image/*"),
+            Intent(Intent.ACTION_EDIT).setDataAndType(Uri.parse("content://media/external/images/media/1"), "image/*"),
             Intent(MediaStore.ACTION_IMAGE_CAPTURE),
             Intent(MediaStore.ACTION_VIDEO_CAPTURE)
         )
@@ -271,6 +276,9 @@ class AppBlockerService : AccessibilityService() {
         if (real == foregroundPkg) return false
         if (real in inputMethodPackages() || real == defaultDialerPackage()) return false
         if (real in ALWAYS_ALLOWED) return false
+        // Fotoğraf düzenleyici, paylaşım menüsü, fotoğraf seçici gibi ikonu olmayan ekranlar
+        // altta açık olan uygulamanın parçasıdır (eskiden 2 sn sonra bu satırda kilide atılıyordu).
+        if (isPartOfCurrentApp(real)) return false
         measureUsage()
         updateBorrow(previous = foregroundPkg, pkg = real)
         foregroundPkg = real
@@ -462,6 +470,7 @@ class AppBlockerService : AccessibilityService() {
         if (isBorrowed(pkg)) return false // WhatsApp'ta fotoğraf seçmek sınıra sayılmaz
         if (pkg in ALWAYS_ALLOWED || pkg in SETTINGS_PACKAGES || pkg in INSTALLER_PACKAGES) return false
         if (pkg in launcherPkgs) return false // ana ekran
+        if (isPartOfCurrentApp(pkg)) return false
         if (pkg in inputMethodPackages() || pkg == defaultDialerPackage()) return false
         return pkg !in LockSettings.allowedApps(this)
     }
@@ -491,6 +500,9 @@ class AppBlockerService : AccessibilityService() {
         if (pkg in ALWAYS_ALLOWED) return true
         // Ayarlar ve paket yükleyici her zaman denetlenir (kaldırma ekranı vb.).
         if (pkg in SETTINGS_PACKAGES || pkg in INSTALLER_PACKAGES) return false
+        // Galeriden "Düzenle" (HyperOS: com.miui.mediaeditor), paylaşım menüsü, Android 15 fotoğraf
+        // seçicisi gibi ana ekranda ikonu olmayan ekranlar o an kullanılan uygulamanın parçasıdır.
+        if (isPartOfCurrentApp(pkg)) return true
         // Ses paneli, açılır menü, diyalog gibi Activity olmayan pencereler (HyperOS'ta ses
         // tuşuna basınca açılan panel dahil) ön plandaki uygulamayı değiştirmez.
         if (!isActivityWindow(pkg, className)) return true
@@ -500,6 +512,13 @@ class AppBlockerService : AccessibilityService() {
         // Gelen/giden arama ekranı
         return pkg == defaultDialerPackage()
     }
+
+    /**
+     * İkonu olmayan (kendi başına açılamayan) bir paket mi? Ana ekran uygulamaları hariç: bazı
+     * launcher'ların uygulama çekmecesi ikonu yoktur ama kilit sırasında yine yasak olmalıdır.
+     */
+    private fun isPartOfCurrentApp(pkg: String): Boolean =
+        pkg != packageName && pkg !in launcherPkgs && !SystemUsage.isLaunchable(this, pkg)
 
     private fun inputMethodPackages(): Set<String> = try {
         getSystemService(InputMethodManager::class.java)
@@ -640,6 +659,8 @@ class AppBlockerService : AccessibilityService() {
             "com.android.documentsui",
             "com.android.providers.media.module",
             "com.google.android.providers.media.module",
+            "com.android.photopicker",
+            "com.google.android.photopicker",
             "com.sec.android.app.myfiles",
             // Google Play hizmetleri diyalogları (konum doğruluğu, hesap seçici vb.)
             "com.google.android.gms",
@@ -662,7 +683,7 @@ class AppBlockerService : AccessibilityService() {
          * açılınca serbesttir (bkz. [updateBorrow]); bunlara yüklü uygulamalardan bulunanlar eklenir.
          */
         val KNOWN_MEDIA_PACKAGES = setOf(
-            "com.miui.gallery", "com.miui.mediaviewer", "com.android.camera",
+            "com.miui.gallery", "com.miui.mediaviewer", "com.miui.mediaeditor", "com.android.camera",
             "com.google.android.apps.photos", "com.google.android.GoogleCamera",
             "com.sec.android.gallery3d", "com.sec.android.app.camera",
             "com.android.gallery3d", "com.oplus.camera", "com.coloros.gallery3d"
